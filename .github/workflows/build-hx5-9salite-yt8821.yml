@@ -1,0 +1,146 @@
+name: Build HX5-9saLite (YT8821) firmware
+
+# Put this file at .github/workflows/ in your fork of fxfall/ZWRT (branch: next).
+# Trigger it manually from Actions -> "Build HX5-9saLite (YT8821) firmware" -> Run workflow.
+# Artifacts land in bin/targets/zte/zx279133/ and are uploaded as a zip.
+
+on:
+  workflow_dispatch:
+    inputs:
+      phy_variant:
+        description: '2.5G PHY batch'
+        required: true
+        default: 'yt8821'
+        type: choice
+        options:
+          - yt8821
+          - rtl8221b
+      extra_packages:
+        description: 'Extra CONFIG_PACKAGE_ lines (one per line, optional)'
+        required: false
+        default: ''
+        type: string
+      build_threads:
+        description: 'make -jN (2 is safer on GitHub-hosted runners)'
+        required: true
+        default: '2'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-hx5-9salite-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ImmortalWrt 25.12 / cmdc_hx5-9salite
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Free disk space on the hosted runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost /usr/lib/jvm /usr/share/swift \
+                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout ZWRT
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install OpenWrt build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk \
+            gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build \
+            p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply \
+            python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
+            subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Apply YT8821 device tree (only for the YT8821 batch)
+        if: inputs.phy_variant == 'yt8821'
+        run: |
+          DST=target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-cmdc-hx5-9salite.dts
+          if [ -f patches/zx279133-cmdc-hx5-9salite-yt8821.dts ]; then
+            cp patches/zx279133-cmdc-hx5-9salite-yt8821.dts "$DST"
+          elif [ -f .github/patches/zx279133-cmdc-hx5-9salite-yt8821.dts ]; then
+            cp .github/patches/zx279133-cmdc-hx5-9salite-yt8821.dts "$DST"
+          else
+            echo "::error::YT8821 DTS not found. Copy patches/zx279133-cmdc-hx5-9salite-yt8821.dts" \
+                 "into the repo (e.g. .github/patches/) before running this workflow."
+            exit 1
+          fi
+          echo "--- resulting PHY binding ---"
+          grep -n -E 'outerphy_desc_name|ethernet-phy@5|phy-handle' "$DST"
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-hx5-${{ github.sha }}
+          restore-keys: ccache-hx5-
+
+      - name: Install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Write .config
+        env:
+          EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_cmdc_hx5-9salite=y
+          EOF
+          if [ -n "$EXTRA_PACKAGES" ]; then
+            printf '%s\n' "$EXTRA_PACKAGES" >> .config
+          fi
+          make defconfig
+          echo "--- selected target ---"
+          grep -E '^CONFIG_TARGET_(zte|zte_zx279133)' .config
+
+      - name: Download sources
+        run: make download -j"${{ inputs.build_threads }}" V=s
+
+      - name: Build
+        run: |
+          df -h /
+          set -o pipefail
+          if ! make -j"${{ inputs.build_threads }}" > build.log 2>&1; then
+            echo "::error::build failed, last 300 lines:"
+            tail -n 300 build.log
+            exit 1
+          fi
+          tail -n 40 build.log
+          echo "--- disk after build ---"
+          df -h /
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp -a bin/targets/zte/zx279133/. artifacts/ 2>/dev/null || true
+          [ -f build.log ] && tail -n 2000 build.log > artifacts/build-tail.log || true
+          echo "--- produced files ---"
+          ls -lh artifacts/ || true
+
+      - name: Upload firmware
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hx5-9salite-${{ inputs.phy_variant }}-firmware
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 30
