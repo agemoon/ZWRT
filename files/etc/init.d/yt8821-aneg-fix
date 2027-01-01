@@ -1,0 +1,24 @@
+#!/bin/sh /etc/rc.common
+# Fallback workaround for YT8821 UTP speed abilities detection.
+# Restores 10/100/1000BASE-T auto-negotiation advertisement after boot.
+START=95
+
+start() {
+    i=0
+    while [ $i -lt 30 ]; do
+        [ -d /sys/class/net/lan1 ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    n=0
+    while [ $n -lt 3 ]; do
+        mdio 14f02000.mdio phy 5 raw 30 0xa000
+        mdio 14f02000.mdio phy 5 raw 31 0x0000
+        mdio 14f02000.mdio phy 5 raw 4 0x01e1
+        mdio 14f02000.mdio phy 5 raw 9 0x0300
+        mdio 14f02000.mdio phy 5 raw 0 0x1340
+        sleep 3
+        [ "$(cat /sys/class/net/lan1/carrier 2>/dev/null)" = "1" ] && break
+        n=$((n + 1))
+    done
+}
