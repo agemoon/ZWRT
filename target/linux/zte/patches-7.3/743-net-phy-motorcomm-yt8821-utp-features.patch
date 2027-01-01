@@ -7,13 +7,36 @@ yt8821_get_features() ends up supporting only 2500baseT/Full and the
 UTP auto-negotiation advertisement (MII_ADVERTISE / MII_CTRL1000) has no
 common speed with 10/100/1000BASE-T link partners.
 
-Switch to UTP space before reading abilities and guarantee the BASE-T
-ability bits, so all speeds including 2500baseT/Full are advertised.
+Switch to UTP space before reading abilities, force the BASE-T ability
+bits on both supported and advertising in get_features/config_aneg, and
+re-assert them after yt8821_config_init() soft reset.
 
 ---
 --- a/drivers/net/phy/motorcomm.c
 +++ b/drivers/net/phy/motorcomm.c
-@@ -2625,11 +2625,32 @@
+@@ -2621,15 +2621,64 @@
+  *
+  * Returns: 0 or negative errno code
+  */
++static void yt8821_force_utp_abilities(struct phy_device *phydev)
++{
++	linkmode_set_bit(ETHTOOL_LINK_MODE_10baseT_Half_BIT, phydev->supported);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_10baseT_Full_BIT, phydev->supported);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_100baseT_Half_BIT, phydev->supported);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_100baseT_Full_BIT, phydev->supported);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseT_Half_BIT, phydev->supported);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT, phydev->supported);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT, phydev->supported);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_10baseT_Half_BIT, phydev->advertising);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_10baseT_Full_BIT, phydev->advertising);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_100baseT_Half_BIT, phydev->advertising);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_100baseT_Full_BIT, phydev->advertising);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseT_Half_BIT, phydev->advertising);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT, phydev->advertising);
++	linkmode_set_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT, phydev->advertising);
++}
++
+ static int yt8821_get_features(struct phy_device *phydev)
  {
  	int ret;
  
@@ -34,16 +57,39 @@ ability bits, so all speeds including 2500baseT/Full are advertised.
 +	if (ret < 0)
 +		return ret;
 +
-+	/* YT8821 UTP side is 10/100/1000/2500BASE-T capable.  Guarantee the
-+	 * base-T abilities even when BMSR/CTRL1000 read back incomplete. */
-+	linkmode_set_bit(ETHTOOL_LINK_MODE_10baseT_Half_BIT, phydev->supported);
-+	linkmode_set_bit(ETHTOOL_LINK_MODE_10baseT_Full_BIT, phydev->supported);
-+	linkmode_set_bit(ETHTOOL_LINK_MODE_100baseT_Half_BIT, phydev->supported);
-+	linkmode_set_bit(ETHTOOL_LINK_MODE_100baseT_Full_BIT, phydev->supported);
-+	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseT_Half_BIT, phydev->supported);
-+	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT, phydev->supported);
++	yt8821_force_utp_abilities(phydev);
++	pr_info_once("YT8821: UTP 10/100/1000/2500BASE-T abilities enabled\n");
 +
 +	return 0;
++}
++
++static int yt8821_config_aneg(struct phy_device *phydev)
++{
++	int ret;
++
++	/* Re-assert UTP space and BASE-T advertisement on every AN restart,
++	 * because yt8821_config_init() issues a soft reset afterwards. */
++	ret = ytphy_write_ext_with_lock(phydev, YT8521_REG_SPACE_SELECT_REG,
++					YT8521_RSSR_UTP_SPACE);
++	if (ret < 0)
++		return ret;
++
++	yt8821_force_utp_abilities(phydev);
++
++	return genphy_config_aneg(phydev);
  }
  
  /**
+@@ -3357,11 +3406,11 @@
+ 		PHY_ID_MATCH_EXACT(PHY_ID_YT8821),
+ 		.name			= "YT8821 2.5Gbps PHY",
+ 		.get_features		= yt8821_get_features,
++		.config_aneg		= yt8821_config_aneg,
+ 		.read_page		= yt8521_read_page,
+ 		.write_page		= yt8521_write_page,
+ 		.get_wol		= ytphy_get_wol,
+ 		.set_wol		= ytphy_set_wol,
+-		.config_aneg		= genphy_config_aneg,
+ 		.aneg_done		= yt8821_aneg_done,
+ 		.config_init		= yt8821_config_init,
+ 		.get_rate_matching	= yt8821_get_rate_matching,
